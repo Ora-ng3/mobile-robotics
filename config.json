@@ -1,0 +1,143 @@
+{
+  "camera": {
+    "active": "amaury",
+    "recorded_profile": "amaury",
+    "recorded_image": "utils/webcam_amaury.png",
+    "profiles": {
+      "amaury": {
+        "id": 1,
+        "size": [
+          1920,
+          1080
+        ],
+        "calibration": "calibrations/cameras/amaury_webcam_calib.npz"
+      },
+      "thymio": {
+        "id": 1,
+        "size": [
+          1920,
+          1080
+        ],
+        "calibration": "calibrations/cameras/thymio_webcam_calib.npz"
+      }
+    }
+  },
+  "aruco_dictionary": "DICT_4X4_50",
+  "marker_sizes_mm": {
+    "0": 76.0,
+    "1": 76.0,
+    "2": 76.0,
+    "3": 76.0,
+    "4": 79.0,
+    "5": 100,
+    "6": 100
+  },
+  "markers": {
+    "bottom_left": {
+      "id": 0
+    },
+    "bottom_right": {
+      "id": 1
+    },
+    "top_left": {
+      "id": 2
+    },
+    "top_right": {
+      "id": 3
+    },
+    "traveler": {
+      "id": 4
+    },
+    "ferry": {
+      "id": 5
+    },
+    "pizzeria": {
+      "id": 6
+    }
+  },
+  "robots": {
+    "traveler": {
+      "radius_mm": 80.0,
+      "marker_forward_mm": 15.0,
+      "heading_offset_deg": 0.0,
+      "name": "658"
+    },
+    "ferry": {
+      "radius_mm": 80.0,
+      "marker_forward_mm": 35.0,
+      "heading_offset_deg": 0.0,
+      "name": "TP451"
+    }
+  },
+  "map": {
+    "pixels_per_mm": 0.65,
+    "max_width_px": 1200
+  },
+  "segmentation": {
+    "cardboard_bgr": [
+      55,
+      80,
+      100
+    ],
+    "saturation_tolerance": 25.0,
+    "sample_radius_px": 10,
+    "closing_mm": 7.0,
+    "min_island_mm2": 9000.0,
+    "max_hole_mm2": 18000.0,
+    "marker_padding_mm": 14.0,
+    "sample_file": "utils/cardboard_color.json",
+    "robot_padding_mm": 40.0
+  },
+  "planning": {
+    "margin_mm": 8.0,
+    "loaded_radius_mm": 60.0,
+    "grid_mm": 28.0,
+    "node_offset_mm": 10.0,
+    "neighbors": 16,
+    "hough_min_length_mm": 45.0,
+    "hough_gap_mm": 12.0,
+    "shore_step_mm": 50.0,
+    "max_docks_per_island": 16,
+    "dock_clearance_mm": 25.0,
+    "waiting_extra_mm": 20.0,
+    "max_transfer_gap_mm": 500.0,
+    "shore_probe_mm": 10.0,
+    "max_pose_snap_mm": 35.0
+  },
+  "control": {
+    "speed_mm_s": 60.0,
+    "turn_rate_rad_s": 0.65,
+    "heading_gain": 1.6,
+    "distance_gain": 0.8,
+    "turn_first_deg": 35.0,
+    "position_tolerance_mm": 12.0,
+    "heading_tolerance_deg": 10.0,
+    "waypoint_tolerance_mm": 18.0
+  },
+  "ekf": {
+    "camera_xy_std_mm": 8.0,
+    "camera_heading_std_deg": 4.0,
+    "wheel_noise_floor": 3.0,
+    "wheel_noise_fraction": 0.12,
+    "extra_xy_diffusion": 2.0,
+    "extra_heading_diffusion_deg": 1.0,
+    "blind_limit_s": 15.0,
+    "max_position_std_mm": 150.0
+  },
+  "transfer": {
+    "carried_offset_mm_rad": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "runtime": {
+    "port": 8766,
+    "control_period_s": 0.05,
+    "camera_period_s": 0.1,
+    "telemetry_timeout_s": 2.0,
+    "browser_timeout_s": 4.0
+  },
+  "output_dir": "outputs",
+  "thymio_registry": "thymios.json"
+}

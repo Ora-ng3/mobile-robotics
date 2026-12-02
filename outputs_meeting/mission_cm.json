@@ -1,0 +1,90 @@
+{
+  "units": "cm",
+  "pixels_per_cm": 5.0,
+  "frame": "origin_top_left_x_right_y_down_theta_clockwise_rad",
+  "robots": {
+    "explorer": "699",
+    "ferry": "TP451"
+  },
+  "radii_cm": {
+    "explorer": 8.0,
+    "ferry": 8.0
+  },
+  "dock_clearance_cm": 2.5,
+  "waiting_extra_cm": 2.0,
+  "paths_cm": {
+    "explorer_pickup": [
+      [
+        24.2,
+        85.4
+      ],
+      [
+        28.8,
+        85.2
+      ],
+      [
+        28.8,
+        86.6
+      ]
+    ],
+    "ferry_pickup": [
+      [
+        51.0,
+        23.0
+      ],
+      [
+        40.4,
+        49.4
+      ],
+      [
+        30.0,
+        67.2
+      ],
+      [
+        30.2,
+        65.6
+      ]
+    ],
+    "transport": [
+      [
+        30.2,
+        65.6
+      ],
+      [
+        30.0,
+        67.2
+      ],
+      [
+        40.4,
+        49.4
+      ],
+      [
+        43.4,
+        31.4
+      ],
+      [
+        40.6,
+        17.2
+      ],
+      [
+        42.0,
+        17.0
+      ]
+    ],
+    "final_walk": [
+      [
+        21.2,
+        17.8
+      ],
+      [
+        22.6,
+        17.6
+      ],
+      [
+        22.2,
+        14.6
+      ]
+    ]
+  },
+  "transfer": "operator_confirmed"
+}

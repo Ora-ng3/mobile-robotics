@@ -8,8 +8,9 @@ ROBOT_PROGRAM = Path(__file__).with_name("robot_program.py").read_text(encoding=
 
 
 class RobotFleet:
-    def __init__(self,config):
+    def __init__(self,config,robot_program=None):
         self.config = config
+        self.robot_program = ROBOT_PROGRAM if robot_program is None else robot_program
         self.lock = threading.RLock()
         self.quit = threading.Event()
         self.thread = None
@@ -19,6 +20,10 @@ class RobotFleet:
         self.telemetry = {role:dict(targets=(0,0),stop=1,time=-float('inf'),proximity=[0]*7)
                           for role in config['robots']}
         self.resume_requested = self.stop_requested = False
+        self.dock_requests = {}
+        self.dock_token = 0
+        self.docking = {role:dict(token=0,stage=0,aligned=0,left_mm=0,right_mm=0,
+                                 settled=0,time=-float('inf')) for role in config['robots']}
 
     def set_message(self,message):
         with self.lock:
@@ -34,7 +39,16 @@ class RobotFleet:
 
     def snapshot(self):
         with self.lock:
-            return {role:dict(item) for role,item in self.telemetry.items()}
+            return {role:dict(item,docking=dict(self.docking[role]))
+                    for role,item in self.telemetry.items()}
+
+    def start_docking(self,role,parameters):
+        """Queue a local rear-sensor approach; its token identifies the trial."""
+        with self.lock:
+            self.dock_token = self.dock_token % 32766 + 1
+            self.targets[role] = (0,0)
+            self.dock_requests[role] = [self.dock_token,*map(int,parameters)]
+            return self.dock_token
 
     def command(self,commands):
         with self.lock:
@@ -44,6 +58,8 @@ class RobotFleet:
         with self.lock:
             self.targets = {role:(0,0) for role in self.targets}
             self.stop_requested = True
+            self.resume_requested = False
+            self.dock_requests.clear()
 
     def run(self):
         try:
@@ -74,6 +90,14 @@ class RobotFleet:
                                 with self.lock:
                                     self.telemetry[role] = dict(targets=tuple(data[:2]),stop=data[2],
                                                                proximity=list(data[3:]),time=time.monotonic())
+                    elif event=='navdockstatus' and len(data)==6:
+                        for role,item in nodes.items():
+                            if item.id_str==node.id_str:
+                                with self.lock:
+                                    self.docking[role] = dict(zip(
+                                        ('token','stage','aligned','left_mm','right_mm','settled'),
+                                        map(int,data)))
+                                    self.docking[role]['time'] = time.monotonic()
 
                 client.add_event_received_listener(receive)
                 try:
@@ -99,7 +123,7 @@ class RobotFleet:
                         except NodeLockError as exc:
                             raise RuntimeError(f'{role} is locked by another client; stop its notebook TDM client') from exc
                         locked.append(node)
-                        code = TDMConsole.transpile(ROBOT_PROGRAM)
+                        code = TDMConsole.transpile(self.robot_program)
                         checked(await node.register_events(transpiler_events_to_register(code)),'Events')
                         checked(await node.compile(code.get_output()),'Compile')
                         checked(await node.watch(events=True),'Watch')
@@ -115,11 +139,15 @@ class RobotFleet:
                         with self.lock:
                             stop,resume = self.stop_requested,self.resume_requested
                             self.stop_requested = self.resume_requested = False
+                            docking = dict(self.dock_requests)
+                            self.dock_requests.clear()
                         for role,node in nodes.items():
                             if stop:
                                 checked(await node.send_events({'navstop':[]}),'Stop')
                             if resume:
                                 checked(await node.send_events({'navresume':[]}),'Resume')
+                            if role in docking and not stop:
+                                checked(await node.send_events({'navdock':docking[role]}),'Dock')
                             with self.lock:
                                 targets = self.targets[role]
                             checked(await node.send_events({'navcmd':list(targets)}),'Motor command')

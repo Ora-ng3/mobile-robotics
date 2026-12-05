@@ -1,0 +1,266 @@
+{
+  "camera": {
+    "active": "thymio",
+    "recorded_image": "navigation/data/webcam_amaury.png",
+    "profiles": {
+      "amaury": {
+        "index": 1,
+        "size": [
+          1920,
+          1080
+        ],
+        "calibration": "navigation/calibrations/cameras/amaury_webcam_calib.npz",
+        "warmup_frames": 0
+      },
+      "thymio": {
+        "index": 2,
+        "size": [
+          1920,
+          1080
+        ],
+        "calibration": "navigation/calibrations/cameras/thymio_webcam_calib.npz",
+        "warmup_frames": 30
+      }
+    }
+  },
+  "aruco_dictionary": "DICT_4X4_50",
+  "markers": {
+    "origin": {
+      "id": 0,
+      "size_cm": 7.6,
+      "height_cm": 0.0,
+      "terrain": "sea"
+    },
+    "x": {
+      "id": 1,
+      "size_cm": 7.6,
+      "height_cm": 0.0,
+      "terrain": "sea"
+    },
+    "y": {
+      "id": 2,
+      "size_cm": 7.6,
+      "height_cm": 0.0,
+      "terrain": "sea"
+    },
+    "opposite": {
+      "id": 3,
+      "size_cm": 7.6,
+      "height_cm": 0.0,
+      "terrain": "sea"
+    },
+    "explorer": {
+      "id": 4,
+      "size_cm": 8.0,
+      "height_cm": 12.0,
+      "terrain": "land"
+    },
+    "ferry": {
+      "id": 5,
+      "size_cm": 8.0,
+      "height_cm": 6.7,
+      "terrain": "sea"
+    },
+    "pizzeria": {
+      "id": 6,
+      "size_cm": 8.0,
+      "height_cm": 6.7,
+      "terrain": "land"
+    }
+  },
+  "robots": {
+    "explorer": {
+      "name": "699",
+      "marker_forward_cm": 2.0,
+      "heading_offset_deg": 0.0
+    },
+    "ferry": {
+      "name": "TP451",
+      "marker_forward_cm": 0.0,
+      "heading_offset_deg": 0.0
+    }
+  },
+  "robot_registry": "navigation/thymios.json",
+  "map": {
+    "pixels_per_cm": 5.0,
+    "max_width_px": 1000,
+    "crop_margin_cm": 0.0,
+    "height_correction": true,
+    "cardboard_height_cm": 6.7,
+    "box_side_cm": 18.5,
+    "polygon_epsilon_ratio": 0.015,
+    "min_box_coverage": 0.65,
+    "grid_search_steps": 16,
+    "fitted_polygon_epsilon_px": 1.0
+  },
+  "segmentation": {
+    "cardboard_bgr": [
+      55,
+      80,
+      100
+    ],
+    "sample_radius_px": 10,
+    "sample_file": "navigation/data/cardboard_{camera}.json",
+    "saturation_ratio": 0.7,
+    "saturation_offset": -0.1,
+    "saturation_threshold": 0.15,
+    "marker_margin_cm": 1.0,
+    "morphology_radius_px": 5
+  },
+  "planning": {
+    "robot_radius_cm": 8.2,
+    "margin_cm": 0.5,
+    "approach_distance_cm": 12.0,
+    "corner_extra_cm": 1.0,
+    "max_pose_snap_cm": 3.5
+  },
+  "control": {
+    "speed_cm_s": 9.0,
+    "turn_rate_deg_s": 50.0,
+    "heading_gain": 1.6,
+    "distance_gain": 0.8,
+    "turn_first_deg": 35.0,
+    "position_tolerance_cm": 1.2,
+    "heading_tolerance_deg": 10.0,
+    "waypoint_tolerance_cm": 1.8,
+    "transfer_speed_cm_s": 3.0,
+    "transfer_position_tolerance_cm": 0.8,
+    "boarding_confirmation_cm": 1.5,
+    "boarding_confirmation_s": 0.6,
+    "transfer_camera_age_s": 0.7
+  },
+  "ekf": {
+    "camera_xy_std_cm": 0.8,
+    "camera_heading_std_deg": 4.0,
+    "wheel_noise_floor": 0.3,
+    "wheel_noise_fraction": 0.12,
+    "extra_xy_diffusion": 0.2,
+    "extra_heading_diffusion_deg": 1.0,
+    "blind_limit_s": 15.0,
+    "max_position_std_cm": 15.0
+  },
+  "docking": {
+    "stop_distance_cm": 1.9,
+    "alignment_start_cm": 4.0,
+    "search_target": 80,
+    "approach_target": 40,
+    "turn_target": 30,
+    "distance_tolerance_cm": 0.1,
+    "alignment_tolerance_cm": 0.2,
+    "stable_updates": 3,
+    "timeout_s": 10.0,
+    "ack_timeout_s": 3.0,
+    "rear_calibration_cm": [
+      [
+        7,
+        1600,
+        1730
+      ],
+      [
+        6,
+        1890,
+        2090
+      ],
+      [
+        5,
+        2250,
+        2420
+      ],
+      [
+        4,
+        2680,
+        2900
+      ],
+      [
+        3,
+        3315,
+        3575
+      ],
+      [
+        2,
+        4100,
+        4280
+      ],
+      [
+        1.5,
+        4360,
+        4420
+      ],
+      [
+        1,
+        4420,
+        4490
+      ],
+      [
+        0.5,
+        4460,
+        4510
+      ]
+    ]
+  },
+  "runtime": {
+    "control_period_s": 0.05,
+    "camera_period_s": 0.1,
+    "telemetry_timeout_s": 2.0,
+    "print_period_s": 1.0,
+    "startup_timeout_s": 20.0,
+    "start_release_s": 0.2,
+    "start_retry_s": 0.3,
+    "start_ack_timeout_s": 4.0,
+    "output_dir": "navigation/outputs"
+  },
+  "avoidance": {
+    "enabled": true,
+    "roles": [
+      "ferry"
+    ],
+    "trigger_raw": 1800,
+    "clear_raw": 500,
+    "sensor_scale": 200.0,
+    "weights_left": [
+      40.0,
+      20.0,
+      -20.0,
+      -20.0,
+      -40.0,
+      30.0,
+      -10.0
+    ],
+    "weights_right": [
+      -40.0,
+      -20.0,
+      -20.0,
+      20.0,
+      40.0,
+      -10.0,
+      30.0
+    ],
+    "ann_gain_cm_s": 0.012,
+    "ann_bias_cm_s": 3.0,
+    "ann_limit_cm_s": 5.0,
+    "ann_turn_bias_cm_s": 1.8,
+    "ann_memory": 0.0,
+    "sample_period_s": 0.1,
+    "clear_time_s": 1.0,
+    "clear_distance_cm": 18.0,
+    "timeout_s": 45.0,
+    "goal_exclusion_cm": 10.0,
+    "obstacle_gap_cm": 6.0,
+    "obstacle_radius_cm": 5.0,
+    "obstacle_memory_s": 60.0,
+    "obstacle_nodes": 16,
+    "obstacle_node_margin_cm": 1.5
+  },
+  "kidnapping": {
+    "enabled": true,
+    "position_jump_cm": 10.0,
+    "heading_jump_deg": 45.0,
+    "stable_position_cm": 2.0,
+    "stable_heading_deg": 10.0,
+    "stable_duration_s": 0.8,
+    "minimum_frames": 4,
+    "frame_gap_s": 0.5,
+    "timeout_s": 12.0
+  },
+  "motor_calibration_dir": "navigation/calibrations"
+}

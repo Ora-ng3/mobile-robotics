@@ -1,0 +1,23 @@
+{
+  "points": 15,
+  "bias_cm": [
+    1.028555501302084,
+    -0.5274709065755213
+  ],
+  "std_xy_cm": [
+    0.5645692011929229,
+    0.3995588462834322
+  ],
+  "covariance_cm2": [
+    [
+      0.318738382935615,
+      -0.1007976146224181
+    ],
+    [
+      -0.1007976146224181,
+      0.15964727164334738
+    ]
+  ],
+  "pooled_axis_std_cm": 0.48907343752189325,
+  "note": "Residuals include reference placement error and camera/map error; floor marker height = 0 cm."
+}

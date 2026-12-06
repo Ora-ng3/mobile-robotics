@@ -168,10 +168,13 @@ def generate_figures(image_path, config, output_dir):
     return saved
 
 
-def video_to_gif(video_path, output_path, skip_seconds=3., fps=6., width=480, colours=64, duration=None):
+def video_to_gif(video_path, output_path, skip_seconds=3., fps=10., width=300, colours=96,
+                 duration=None, speed=2., dither='bayer'):
     """Two FFmpeg passes build one palette and stream a reduced GIF without loading all frames."""
-    if skip_seconds < 0 or fps <= 0 or width < 1 or not 4 <= colours <= 256 or (duration is not None and duration <= 0):
-        raise ValueError('Invalid GIF settings: require skip >= 0, FPS/width/duration > 0 and 4..256 colours.')
+    if skip_seconds < 0 or fps <= 0 or speed <= 0 or width < 1 or not 4 <= colours <= 256 or (duration is not None and duration <= 0):
+        raise ValueError('Invalid GIF settings: require skip >= 0, FPS/speed/width/duration > 0 and 4..256 colours.')
+    if dither not in ('sierra2_4a', 'bayer', 'none'):
+        raise ValueError('Unsupported GIF dithering method.')
     executable = shutil.which('ffmpeg')
     if executable is None:
         try:
@@ -191,7 +194,8 @@ def video_to_gif(video_path, output_path, skip_seconds=3., fps=6., width=480, co
         video.release()
     target_width = min(width, frame.shape[1])
     target_height = max(1, round(frame.shape[0]*target_width/frame.shape[1]))
-    filters = f'fps={fps},scale={target_width}:{target_height}:flags=lanczos'
+    # Accelerate before sampling frames, so 2x playback also reduces file size.
+    filters = f'setpts=(PTS-STARTPTS)/{speed},fps={fps},scale={target_width}:{target_height}:flags=lanczos'
     prefix = [executable, '-hide_banner', '-loglevel', 'error', '-y', '-ss', str(skip_seconds)]
     if duration is not None:
         prefix += ['-t', str(duration)]
@@ -206,12 +210,12 @@ def video_to_gif(video_path, output_path, skip_seconds=3., fps=6., width=480, co
 
     with tempfile.TemporaryDirectory(prefix='thymio_gif_') as directory:
         palette = str(Path(directory)/'palette.png')
-        convert(prefix + ['-vf', filters+f',palettegen=max_colors={colours}:stats_mode=diff',
+        convert(prefix + ['-vf', filters+f',palettegen=max_colors={colours}:stats_mode=full',
                                   '-frames:v', '1', '-update', '1', palette])
         convert(prefix + ['-i', palette, '-lavfi',
-            f'[0:v]{filters}[v];[v][1:v]paletteuse=dither=bayer:bayer_scale=5',
+            f'[0:v]{filters}[v];[v][1:v]paletteuse=dither={dither}:bayer_scale=3:diff_mode=rectangle',
             '-loop', '0', str(output_path)])
-    print(f'GIF: {output_path} ({output_path.stat().st_size/1e6:.2f} MB; skipped {skip_seconds:g} s)')
+    print(f'GIF: {output_path} ({output_path.stat().st_size/1e6:.2f} MB; {speed:g}x speed; skipped {skip_seconds:g} s)')
     return output_path
 
 
@@ -225,9 +229,12 @@ def main(argv=None):
     parser.add_argument('--skip-video', action='store_true')
     parser.add_argument('--video-only', action='store_true')
     parser.add_argument('--skip-seconds', type=float, default=3.)
-    parser.add_argument('--gif-fps', type=float, default=6.)
-    parser.add_argument('--gif-width', type=int, default=480)
-    parser.add_argument('--gif-colours', type=int, default=64)
+    parser.add_argument('--gif-fps', type=float, default=10., help='Output frames per second (default: 10)')
+    parser.add_argument('--gif-width', type=int, default=300)
+    parser.add_argument('--gif-colours', type=int, default=96)
+    parser.add_argument('--gif-speed', type=float, default=2., help='Playback speed multiplier (default: 2)')
+    parser.add_argument('--gif-dither', choices=['sierra2_4a', 'bayer', 'none'], default='bayer',
+                        help='Sierra gives smoother gradients; Bayer usually produces smaller files')
     parser.add_argument('--gif-duration', type=float, help='Optional duration after the skipped beginning')
     args = parser.parse_args(argv)
     import matplotlib
@@ -248,7 +255,8 @@ def main(argv=None):
     if not args.skip_video:
         if video.is_file():
             video_to_gif(video, args.output_dir/'mission.gif', args.skip_seconds,
-                         args.gif_fps, args.gif_width, args.gif_colours, args.gif_duration)
+                         args.gif_fps, args.gif_width, args.gif_colours, args.gif_duration,
+                         args.gif_speed, args.gif_dither)
         elif args.video or args.video_only:
             parser.error(f'Video not found: {video}')
         else:

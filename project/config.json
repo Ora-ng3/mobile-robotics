@@ -129,12 +129,12 @@
     "boarding_confirmation_s": 0.6
   },
   "ekf": {
-    "camera_xy_std_cm": 0.8,
+    "camera_xy_std_cm": 0.48907343752189325,
     "camera_heading_std_deg": 4.0,
     "wheel_noise_floor": 0.0,
-    "wheel_noise_fraction": 0.012,
-    "extra_xy_diffusion": 0.02,
-    "extra_heading_diffusion_deg": 1.0,
+    "wheel_noise_fraction": 0.012626327165822562,
+    "extra_xy_diffusion": 0.2010887711385807,
+    "extra_heading_diffusion_deg": 0.0,
     "blind_limit_s": 15.0,
     "max_position_std_cm": 15.0
   },
@@ -218,8 +218,24 @@
     "trigger_raw": 3000,
     "clear_raw": 500,
     "sensor_scale": 200.0,
-    "weights_left": [40.0, 20.0, -20.0, -20.0, -40.0, 30.0, -10.0],
-    "weights_right": [-40.0, -20.0, -20.0, 20.0, 40.0, -10.0, 30.0],
+    "weights_left": [
+      40.0,
+      20.0,
+      -20.0,
+      -20.0,
+      -40.0,
+      30.0,
+      -10.0
+    ],
+    "weights_right": [
+      -40.0,
+      -20.0,
+      -20.0,
+      20.0,
+      40.0,
+      -10.0,
+      30.0
+    ],
     "ann_gain_cm_s": 0.012,
     "ann_bias_cm_s": 3.0,
     "ann_limit_cm_s": 5.0,

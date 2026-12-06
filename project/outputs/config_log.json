@@ -129,10 +129,10 @@
     "boarding_confirmation_s": 0.6
   },
   "ekf": {
-    "camera_xy_std_cm": 0.8,
+    "camera_xy_std_cm": 1.0,
     "camera_heading_std_deg": 4.0,
     "wheel_noise_floor": 0.0,
-    "wheel_noise_fraction": 0.012,
+    "wheel_noise_fraction": 0.01,
     "extra_xy_diffusion": 0.02,
     "extra_heading_diffusion_deg": 1.0,
     "blind_limit_s": 15.0,

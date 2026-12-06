@@ -1,0 +1,18 @@
+{
+  "robot": "TP451",
+  "wheelbase_cm": 9.5,
+  "measurement_xy_std_cm": 0.2,
+  "measurement_heading_std_deg": 1.0,
+  "input_order": "forward-right",
+  "heading_positive": "clockwise",
+  "convention": "CSV x_cm is forward distance; CSV y_cm is rightward deviation; positive heading is clockwise.",
+  "speeds_cm_s": [
+    3.0,
+    5.0,
+    7.0,
+    9.0
+  ],
+  "repeats": 5,
+  "seconds": 10.0,
+  "note": "Coordinate and heading conventions confirmed by user. Last CSV row has no repeat number; analysis assigns 5 without editing raw values."
+}

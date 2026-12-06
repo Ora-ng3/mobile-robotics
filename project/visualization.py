@@ -31,10 +31,15 @@ class VideoRecorder:
                 # Some video encoders require even dimensions.
                 self.size = (width+width % 2, height+height % 2)
                 self.path.parent.mkdir(parents=True, exist_ok=True)
-                self.writer = cv2.VideoWriter(str(self.path), cv2.VideoWriter_fourcc(*'mp4v'),
-                                              self.fps, self.size)
-                if not self.writer.isOpened():
-                    raise RuntimeError(f'Cannot open video writer: {self.path}')
+                # FFmpeg supplies H.264 even when OpenCV has no H.264 encoder.
+                # Install with: python -m pip install imageio-ffmpeg
+                import imageio_ffmpeg
+                self.writer = imageio_ffmpeg.write_frames(
+                    str(self.path), self.size, fps=self.fps,
+                    pix_fmt_in='bgr24', pix_fmt_out='yuv420p', codec='libx264',
+                    macro_block_size=1,
+                    output_params=['-preset', 'veryfast', '-crf', '23', '-movflags', '+faststart'])
+                self.writer.send(None)
                 self.started = now
                 print('Video:', self.path, flush=True)
             count = int(np.floor(max(0., now-self.started)*self.fps))+1
@@ -48,9 +53,9 @@ class VideoRecorder:
             frame[y:y+new_height, x:x+new_width] = cv2.resize(image, (new_width, new_height))
             # Hold the previous view during processing gaps, rather than speeding up playback.
             while self.frames < count-1:
-                self.writer.write(self.previous)
+                self.writer.send(self.previous)
                 self.frames += 1
-            self.writer.write(frame)
+            self.writer.send(frame)
             self.frames += 1
             self.previous = frame
         except Exception as exc:
@@ -60,7 +65,7 @@ class VideoRecorder:
 
     def close(self):
         if self.writer is not None:
-            self.writer.release()
+            self.writer.close()
             self.writer = None
 
 

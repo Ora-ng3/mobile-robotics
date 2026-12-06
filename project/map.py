@@ -1,4 +1,6 @@
-"""Saturation segmentation, square fitting and navigation terrain. All functions are display-free."""
+"""Saturation segmentation, square fitting and navigation terrain. prepare_scene optionally opens a colour picker."""
+import json
+from pathlib import Path
 from dataclasses import dataclass
 import cv2
 import numpy as np
@@ -239,3 +241,42 @@ def build_terrain(segmentation, pixels_per_cm, map_settings, planning_settings):
     distances = cv2.distanceTransform(raw_sea, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)[1:-1, 1:-1]/pixels_per_cm
     return Terrain(segmentation, boxes, mask, polygons, sea_free, mask>0,
                    distances, pixels_per_cm, clearance)
+
+
+def prepare_scene(image, calibration, config, sample=False):
+    """The same independent steps can be called separately in a notebook."""
+    from .camera import MapGeometry, detect_markers
+    from .path_planning import build_graph, plan_mission
+    from .visualization import choose_cardboard_colour
+
+    detected = detect_markers(image, config['aruco_dictionary'])
+    geometry = MapGeometry.from_markers(detected, calibration.new_matrix,
+                                       (image.shape[1], image.shape[0]), config)
+    observed = geometry.observe(image, config['aruco_dictionary'])
+    colour_file = Path(config['_project_dir'])/config['segmentation']['sample_file'].format(camera=config['camera']['active'])
+    colour = config['segmentation']['cardboard_bgr']
+    if colour_file.is_file():
+        colour = json.loads(colour_file.read_text(encoding='utf-8'))['bgr']
+    if sample:
+        selected = choose_cardboard_colour(observed['image'], config['segmentation']['sample_radius_px'])
+        if selected is not None:
+            colour = selected.tolist()
+            colour_file.parent.mkdir(parents=True, exist_ok=True)
+            colour_file.write_text(json.dumps({'bgr': colour}, indent=2)+'\n', encoding='utf-8')
+    segmentation = segment_land(observed['image'], detected, geometry, config['segmentation'], colour)
+    terrain = build_terrain(segmentation, geometry.pixels_per_cm, config['map'], config['planning'])
+    missing = set(config['robots'])-set(observed['poses'])
+    if missing:
+        raise ValueError(f'Missing initial robot markers: {sorted(missing)}')
+    starts = {role: geometry.world_to_pixel(pose[:2]) for role, pose in observed['poses'].items()}
+    network = build_graph(terrain, starts, config['planning'])
+    pizza_id = config['markers']['pizzeria']['id']
+    if pizza_id not in detected:
+        raise ValueError(f'Missing pizza marker {pizza_id}.')
+    pizza = geometry.marker_points(detected[pizza_id], pizza_id).mean(axis=0)
+    plan = plan_mission(network, pizza)
+    print(f"Map: {len(terrain.boxes)} boxes, {len(network.nodes)} nodes, "
+          f"{len(network.boarding)} ports; route cost {plan['cost_cm']:.1f} cm.")
+    print(f"Saturation threshold: {segmentation['threshold']:.3f}; "
+          f"cardboard HSV: {segmentation['cardboard_hsv'].tolist()}")
+    return geometry, network, plan, observed['image']

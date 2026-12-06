@@ -182,6 +182,7 @@ class CameraStream:
         self.dictionary, self.period = dictionary, period_s
         self.cap = None
         self.thread = None
+        self.raw_frame = None
         self.stop_event, self.lock = threading.Event(), threading.Lock()
         self.latest = dict(captured=-np.inf, poses={}, marker_centres={}, error=None, image=None)
 
@@ -202,7 +203,14 @@ class CameraStream:
         captured = time.monotonic()
         if not ok or frame is None:
             raise RuntimeError('Camera frame acquisition failed.')
+        with self.lock:
+            self.raw_frame = frame.copy()
         return self.calibration.undistort(frame), captured
+
+    def raw_image(self):
+        """Copy the last untouched camera frame, before lens or perspective correction."""
+        with self.lock:
+            return None if self.raw_frame is None else self.raw_frame.copy()
 
     def start(self, geometry):
         if self.thread and self.thread.is_alive():
@@ -212,18 +220,19 @@ class CameraStream:
             self.latest = dict(captured=-np.inf, poses={}, marker_centres={}, error=None, image=None)
         expected_shape = self.calibration.maps[0].shape
         def run():
-            try:
-                while not self.stop_event.is_set():
+            while not self.stop_event.is_set():
+                try:
                     image, captured = self.read()
                     if image.shape[:2] != expected_shape:
                         raise RuntimeError('Camera resolution changed; rebuild the map.')
                     result = geometry.observe(image, self.dictionary)
                     with self.lock:
                         self.latest = dict(result, captured=captured, error=None)
-                    self.stop_event.wait(self.period)
-            except Exception as exc:
-                with self.lock:
-                    self.latest['error'] = str(exc)
+                except Exception as exc:
+                    # Keep the last image for display; odometry continues on the laptop.
+                    with self.lock:
+                        self.latest['error'] = str(exc)
+                self.stop_event.wait(max(.1, self.period))
         self.thread = threading.Thread(target=run, daemon=True, name='navigation-camera')
         self.thread.start()
 

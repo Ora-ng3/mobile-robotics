@@ -224,7 +224,6 @@ def draw_live(image, mission, localization, raw_poses):
             cv2.circle(view, raw, 4, (30, 30, 240), -1)
         cv2.putText(view, role, tuple(point+[8, -8]), cv2.FONT_HERSHEY_SIMPLEX, .5, (255, 255, 255), 1)
     lines = [mission.phase, 'Space/S: stop | R: rebuild + restart | Q/Esc: quit',
-             'Ferry camera: '+localization.source,
              'Green: accessible sea (robot clearance included)']
     if localization.detector.pending:
         lines.append('RELOCALIZING: both robots paused')

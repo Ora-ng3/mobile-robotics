@@ -303,7 +303,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--robot-id', help='TDM node UUID, needed if more than one robot is connected')
     parser.add_argument('--output-dir', type=Path,
-                        default=Path(__file__).resolve().parents[1]/'navigation'/'calibrations',
+                        default=Path(__file__).resolve().parents[1]/'project'/'calibrations',
                         help='Calibration directory; writes motors/*.npz and raw/*.csv')
     parser.add_argument('--trial-timeout', type=int, default=180, choices=range(1,301), metavar='1..300')
     args = parser.parse_args(argv)

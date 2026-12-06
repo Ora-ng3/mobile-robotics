@@ -1,4 +1,4 @@
-"""Plot the measured rear-sensor calibration stored in navigation/config.json.
+"""Plot the measured rear-sensor calibration stored in project/config.json.
 
 From Repo: python utils/plot_rear_calibration.py
 The PNG is saved in images; --show also opens the figure.
@@ -35,7 +35,7 @@ def plot_rear_calibration(settings):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, default=PROJECT_DIR/'navigation/config.json')
+    parser.add_argument('--config', type=Path, default=PROJECT_DIR/'project/config.json')
     parser.add_argument('--output', type=Path, default=PROJECT_DIR/'images/rear_proximity_calibration.png')
     parser.add_argument('--show', action='store_true')
     args = parser.parse_args(argv)

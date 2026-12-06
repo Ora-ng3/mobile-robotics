@@ -47,8 +47,8 @@ async def print_proximity(robot_name, robot_id, sensors='all', period=.1):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', type=Path, default=PROJECT_DIR/'navigation/config.json')
-    parser.add_argument('--robot', help='Friendly name in navigation/thymios.json; defaults to the ferry')
+    parser.add_argument('--config', type=Path, default=PROJECT_DIR/'project/config.json')
+    parser.add_argument('--robot', help='Friendly name in project/thymios.json; defaults to the ferry')
     parser.add_argument('--sensors', choices=SENSOR_GROUPS, default='all')
     parser.add_argument('--period', type=float, default=.1, help='Print interval in seconds')
     args = parser.parse_args(argv)

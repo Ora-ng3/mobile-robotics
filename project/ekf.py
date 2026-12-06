@@ -320,6 +320,7 @@ class Localization:
         self.last_seen = {role: -np.inf for role in models}
 
     def update(self, telemetry, observations, captured, now, phase, carried_offset=None):
+        self.source = 'odometry'
         loaded = carried_offset is not None and phase in ('TRANSPORT', 'DOCK_DROPOFF')
         measurements = dict(observations)
         covariances = {role: self.camera_covariance for role in measurements}
@@ -384,3 +385,15 @@ class Localization:
     @property
     def poses(self):
         return {role: tracker.ekf.x.copy() for role, tracker in self.filters.items() if tracker.initialized}
+
+
+def localization_from_scene(models, config, geometry, image, timestamp):
+    """Seed both EKFs from the map image so later camera loss cannot block startup."""
+    localization = Localization(models, config['ekf'], config['kidnapping'])
+    observations = geometry.observe(image, config['aruco_dictionary'])
+    for role in models:
+        localization.filters[role].initialize(observations['poses'][role], timestamp,
+                                             localization.camera_covariance)
+        localization.last_seen[role] = timestamp
+    localization.source = 'initial map image'
+    return localization

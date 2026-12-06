@@ -1,7 +1,7 @@
 {
   "camera": {
     "active": "thymio",
-    "recorded_image": "navigation/data/webcam_amaury.png",
+    "recorded_image": "project/data/webcam_amaury.png",
     "profiles": {
       "amaury": {
         "index": 1,
@@ -9,7 +9,7 @@
           1920,
           1080
         ],
-        "calibration": "navigation/calibrations/cameras/amaury_webcam_calib.npz",
+        "calibration": "project/calibrations/cameras/amaury_webcam_calib.npz",
         "warmup_frames": 0
       },
       "thymio": {
@@ -18,7 +18,7 @@
           1920,
           1080
         ],
-        "calibration": "navigation/calibrations/cameras/thymio_webcam_calib.npz",
+        "calibration": "project/calibrations/cameras/thymio_webcam_calib.npz",
         "warmup_frames": 30
       }
     }
@@ -80,7 +80,7 @@
       "heading_offset_deg": 0.0
     }
   },
-  "robot_registry": "navigation/thymios.json",
+  "robot_registry": "project/thymios.json",
   "map": {
     "pixels_per_cm": 5.0,
     "max_width_px": 1000,
@@ -100,7 +100,7 @@
       100
     ],
     "sample_radius_px": 10,
-    "sample_file": "navigation/data/cardboard_{camera}.json",
+    "sample_file": "project/data/cardboard_{camera}.json",
     "saturation_ratio": 0.7,
     "saturation_offset": -0.1,
     "saturation_threshold": 0.15,
@@ -126,8 +126,7 @@
     "transfer_speed_cm_s": 3.0,
     "transfer_position_tolerance_cm": 0.8,
     "boarding_confirmation_cm": 1.5,
-    "boarding_confirmation_s": 0.6,
-    "transfer_camera_age_s": 0.7
+    "boarding_confirmation_s": 0.6
   },
   "ekf": {
     "camera_xy_std_cm": 0.8,
@@ -148,7 +147,7 @@
     "distance_tolerance_cm": 0.1,
     "alignment_tolerance_cm": 0.2,
     "stable_updates": 3,
-    "timeout_s": 10.0,
+    "timeout_s": 15.0,
     "ack_timeout_s": 3.0,
     "rear_calibration_cm": [
       [
@@ -207,7 +206,7 @@
     "start_release_s": 0.2,
     "start_retry_s": 0.3,
     "start_ack_timeout_s": 4.0,
-    "output_dir": "navigation/outputs",
+    "output_dir": "project/outputs",
     "record_video": true,
     "video_fps": 10.0
   },
@@ -216,7 +215,7 @@
     "roles": [
       "ferry"
     ],
-    "trigger_raw": 4000,
+    "trigger_raw": 3000,
     "clear_raw": 500,
     "sensor_scale": 200.0,
     "weights_left": [40.0, 20.0, -20.0, -20.0, -40.0, 30.0, -10.0],
@@ -248,5 +247,5 @@
     "frame_gap_s": 0.5,
     "timeout_s": 12.0
   },
-  "motor_calibration_dir": "navigation/calibrations/motors"
+  "motor_calibration_dir": "project/calibrations/motors"
 }

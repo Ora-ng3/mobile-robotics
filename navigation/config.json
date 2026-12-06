@@ -248,5 +248,5 @@
     "frame_gap_s": 0.5,
     "timeout_s": 12.0
   },
-  "motor_calibration_dir": "navigation/calibrations"
+  "motor_calibration_dir": "navigation/calibrations/motors"
 }

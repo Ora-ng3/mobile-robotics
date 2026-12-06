@@ -1,4 +1,0 @@
-numpy
-opencv-contrib-python>=4.7
-matplotlib
-tdmclient

@@ -103,7 +103,7 @@
     "sample_file": "project/data/cardboard_{camera}.json",
     "saturation_ratio": 0.7,
     "saturation_offset": -0.1,
-    "saturation_threshold": 0.15,
+    "saturation_threshold": 0.25,
     "marker_margin_cm": 1.0,
     "morphology_radius_px": 5
   },

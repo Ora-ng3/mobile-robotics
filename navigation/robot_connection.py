@@ -212,6 +212,21 @@ class RobotFleet:
             self.dock_queued_at.clear()
             self.dock_sent_at.clear()
 
+    def reset_for_restart(self):
+        """Allow a new startup handshake without uploading the robot program again."""
+        with self.lock:
+            if not self.connected or not self.stop_confirmed.is_set():
+                raise RuntimeError('Wait for both robots to confirm STOP before restarting.')
+            if any(s.get('centre_pressed') == 1 for s in self.telemetry.values()):
+                raise RuntimeError('Release both centre buttons before restarting.')
+            self.targets = {role: (0, 0) for role in self.targets}
+            self.stop_requested = self.resume_requested = False
+            self.resume_roles.clear()
+            self.stop_started = None
+            self.stop_sent_at.clear()
+            self.stop_acknowledged.clear()
+            self.stop_confirmed.clear()
+
     def _send_stops(self, nodes, now):
         """Retry STOP until fresh robot telemetry confirms a latch and zero targets."""
         with self.lock:

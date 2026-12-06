@@ -202,6 +202,7 @@ class NavigationController:
 
     def reset(self):
         self.followers, self.local_nav, self.replan_pending, self.replanned_paths = {}, {}, {}, {}
+        self.mission_replan_requested = False
 
     def path(self, pixels, heading=None, reverse=False, transfer=False):
         return PathFollower.from_pixels(pixels, self.geometry, self.config['control'],
@@ -239,6 +240,9 @@ class NavigationController:
     def follow(self, phase, role, pose, status, now):
         follower = self.followers[role]
         if role in self.replan_pending:
+            if phase in ('RENDEZVOUS', 'TRANSPORT'):
+                self.mission_replan_requested = True
+                return (0, 0)
             return self.retry_replan(role, pose, now)
         settings = self.config['avoidance']
         nav = self.local_nav.setdefault(role, LocalAvoidance(settings))
@@ -268,5 +272,11 @@ class NavigationController:
             print(f'{role}: local navigation {before} -> {nav.state}', flush=True)
         velocity, omega_deg_s, finished = result
         if finished:
+            if phase in ('RENDEZVOUS', 'TRANSPORT'):
+                # Port choice affects both robots and the remaining mission.
+                # Ask the supervisor to replace all affected paths together.
+                self.mission_replan_requested = True
+                print('Obstacle cleared; requesting new mission ports and routes.', flush=True)
+                return (0, 0)
             return self.retry_replan(role, pose, now)
         return motor_targets(velocity, omega_deg_s, self.models[role])

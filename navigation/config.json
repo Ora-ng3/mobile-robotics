@@ -132,9 +132,9 @@
   "ekf": {
     "camera_xy_std_cm": 0.8,
     "camera_heading_std_deg": 4.0,
-    "wheel_noise_floor": 0.3,
-    "wheel_noise_fraction": 0.12,
-    "extra_xy_diffusion": 0.2,
+    "wheel_noise_floor": 0.0,
+    "wheel_noise_fraction": 0.012,
+    "extra_xy_diffusion": 0.02,
     "extra_heading_diffusion_deg": 1.0,
     "blind_limit_s": 15.0,
     "max_position_std_cm": 15.0
@@ -207,34 +207,20 @@
     "start_release_s": 0.2,
     "start_retry_s": 0.3,
     "start_ack_timeout_s": 4.0,
-    "output_dir": "navigation/outputs"
+    "output_dir": "navigation/outputs",
+    "record_video": true,
+    "video_fps": 10.0
   },
   "avoidance": {
     "enabled": true,
     "roles": [
       "ferry"
     ],
-    "trigger_raw": 1800,
+    "trigger_raw": 4000,
     "clear_raw": 500,
     "sensor_scale": 200.0,
-    "weights_left": [
-      40.0,
-      20.0,
-      -20.0,
-      -20.0,
-      -40.0,
-      30.0,
-      -10.0
-    ],
-    "weights_right": [
-      -40.0,
-      -20.0,
-      -20.0,
-      20.0,
-      40.0,
-      -10.0,
-      30.0
-    ],
+    "weights_left": [40.0, 20.0, -20.0, -20.0, -40.0, 30.0, -10.0],
+    "weights_right": [-40.0, -20.0, -20.0, 20.0, 40.0, -10.0, 30.0],
     "ann_gain_cm_s": 0.012,
     "ann_bias_cm_s": 3.0,
     "ann_limit_cm_s": 5.0,
@@ -242,8 +228,8 @@
     "ann_memory": 0.0,
     "sample_period_s": 0.1,
     "clear_time_s": 1.0,
-    "clear_distance_cm": 18.0,
-    "timeout_s": 45.0,
+    "clear_distance_cm": 16.0,
+    "timeout_s": 30.0,
     "goal_exclusion_cm": 10.0,
     "obstacle_gap_cm": 6.0,
     "obstacle_radius_cm": 5.0,

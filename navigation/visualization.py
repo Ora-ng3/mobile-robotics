@@ -4,7 +4,64 @@ Plot functions return figures; use plt.show() in a notebook when desired.
 Only choose_cardboard_colour opens an interactive OpenCV window.
 """
 import cv2
+import time
 import numpy as np
+if __package__:
+    from .path_planning import accessible_space
+else:
+    from path_planning import accessible_space
+
+
+class VideoRecorder:
+    """Record displayed BGR frames at a fixed rate, preserving elapsed time and aspect."""
+    def __init__(self, path, enabled=True, fps=10.):
+        self.path, self.enabled, self.fps = path, enabled, float(fps)
+        self.writer = None
+        self.started, self.previous, self.size = None, None, None
+        self.frames = 0
+
+    def write(self, image, now):
+        if not self.enabled:
+            return
+        try:
+            if self.writer is None:
+                if not np.isfinite(self.fps) or self.fps <= 0:
+                    raise ValueError('video_fps must be positive and finite')
+                height, width = image.shape[:2]
+                # Some video encoders require even dimensions.
+                self.size = (width+width % 2, height+height % 2)
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.writer = cv2.VideoWriter(str(self.path), cv2.VideoWriter_fourcc(*'mp4v'),
+                                              self.fps, self.size)
+                if not self.writer.isOpened():
+                    raise RuntimeError(f'Cannot open video writer: {self.path}')
+                self.started = now
+                print('Video:', self.path, flush=True)
+            count = int(np.floor(max(0., now-self.started)*self.fps))+1
+            if count <= self.frames:
+                return
+            width, height = self.size
+            scale = min(width/image.shape[1], height/image.shape[0])
+            new_width, new_height = max(1, round(image.shape[1]*scale)), max(1, round(image.shape[0]*scale))
+            frame = np.zeros((height, width, 3), dtype=np.uint8)
+            x, y = (width-new_width)//2, (height-new_height)//2
+            frame[y:y+new_height, x:x+new_width] = cv2.resize(image, (new_width, new_height))
+            # Hold the previous view during processing gaps, rather than speeding up playback.
+            while self.frames < count-1:
+                self.writer.write(self.previous)
+                self.frames += 1
+            self.writer.write(frame)
+            self.frames += 1
+            self.previous = frame
+        except Exception as exc:
+            print(f'WARNING: video recording disabled: {exc}', flush=True)
+            self.close()
+            self.enabled = False
+
+    def close(self):
+        if self.writer is not None:
+            self.writer.release()
+            self.writer = None
 
 
 def show_image(image, title='', ax=None):
@@ -132,6 +189,20 @@ def draw_live(image, mission, localization, raw_poses):
     """Return a BGR image. The caller decides whether/where to display it."""
     geometry = mission.geometry
     view = image.copy()
+    now = time.monotonic()
+    obstacles = [o for o in mission.motion.obstacles if o['expires'] > now]
+    terrain = mission.network.terrain
+    accessible = accessible_space(terrain.sea_free, obstacles, geometry.pixels_per_cm,
+                                  terrain.clearance_cm, geometry.world_to_pixel)
+    green = np.empty_like(view)
+    green[:] = (0, 255, 0)
+    tinted = cv2.addWeighted(view, .7, green, .3, 0)
+    view[accessible] = tinted[accessible]
+    for obstacle in obstacles:
+        centre = tuple(np.rint(geometry.world_to_pixel(obstacle['centre_cm'])).astype(int))
+        radius = max(1, int(round(obstacle['radius_cm']*geometry.pixels_per_cm)))
+        cv2.circle(view, centre, radius, (0, 255, 255), 2)
+        cv2.circle(view, centre, 3, (0, 255, 255), -1)
     for name, path in mission.plan['paths_px'].items():
         colour = (70, 230, 70) if name in ('explorer_pickup', 'final_walk') else (240, 190, 50)
         cv2.polylines(view, [np.rint(path).astype(np.int32)], False, colour, 2)
@@ -152,11 +223,15 @@ def draw_live(image, mission, localization, raw_poses):
             raw = tuple(np.rint(geometry.world_to_pixel(raw_poses[role][:2])).astype(int))
             cv2.circle(view, raw, 4, (30, 30, 240), -1)
         cv2.putText(view, role, tuple(point+[8, -8]), cv2.FONT_HERSHEY_SIMPLEX, .5, (255, 255, 255), 1)
-    lines = [mission.phase, 'Ferry camera: '+localization.source]
+    lines = [mission.phase, 'Space/S: stop | R: rebuild + restart | Q/Esc: quit',
+             'Ferry camera: '+localization.source,
+             'Green: accessible sea (robot clearance included)']
     if localization.detector.pending:
         lines.append('RELOCALIZING: both robots paused')
     if mission.motion.replan_pending:
         lines.append('A* waiting: '+', '.join(mission.motion.replan_pending))
+    if mission.motion.mission_replan_requested:
+        lines.append('A*: reconsidering mission boarding ports')
     for i, line in enumerate(lines):
         cv2.putText(view, line, (10, 25+25*i), cv2.FONT_HERSHEY_SIMPLEX, .6, (255, 255, 255), 2)
     return view

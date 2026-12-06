@@ -205,6 +205,11 @@ class CameraStream:
         return self.calibration.undistort(frame), captured
 
     def start(self, geometry):
+        if self.thread and self.thread.is_alive():
+            raise RuntimeError('Pause camera processing before changing map geometry.')
+        self.stop_event.clear()
+        with self.lock:
+            self.latest = dict(captured=-np.inf, poses={}, marker_centres={}, error=None, image=None)
         expected_shape = self.calibration.maps[0].shape
         def run():
             try:
@@ -225,6 +230,14 @@ class CameraStream:
     def snapshot(self):
         with self.lock:
             return dict(self.latest)
+
+    def pause_processing(self):
+        """Keep the camera open while replacing the map and its reference frame."""
+        self.stop_event.set()
+        if self.thread:
+            self.thread.join(timeout=3)
+            if self.thread.is_alive():
+                raise RuntimeError('Camera processing has not stopped yet; try restart again.')
 
     def close(self):
         self.stop_event.set()

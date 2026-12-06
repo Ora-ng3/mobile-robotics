@@ -343,28 +343,83 @@ def plan_mission(network, pizza_px):
     best["cost_cm"] = best["cost_px"]/network.terrain.pixels_per_cm
     return best
 
-def recovery_path(nodes, graph, start_px, goal_px, domain, island, free_mask,
-                  obstacles, pixels_per_cm, robot_clearance_cm, world_to_pixel,
-                  astar, segment_is_free, settings, physical_free=None):
-    """Reuse static graph edges; add the current pose, goal and local obstacle nodes.
+def accessible_space(free_mask, obstacles, pixels_per_cm, robot_clearance_cm,
+                     world_to_pixel, domain='sea', island=None):
+    """Copy accessible terrain and exclude remembered obstacles with robot clearance.
 
-    Virtual boarding links and nodes on other islands cannot become shortcuts.
-    The original graph and the common terrain mask remain unchanged.
+    Callers supply unexpired obstacles. Shared by recovery A* and the live overlay.
     """
+    free = np.asarray(free_mask, dtype=np.uint8).copy()
+    for obstacle in obstacles:
+        if obstacle['domain'] != domain or (domain == 'land' and obstacle['island'] != island):
+            continue
+        centre = tuple(np.rint(world_to_pixel(obstacle['centre_cm'])).astype(int))
+        radius = int(np.ceil((obstacle['radius_cm']+robot_clearance_cm)*pixels_per_cm))
+        cv2.circle(free, centre, radius, 0, -1)
+    return free > 0
+
+
+def _prepare_recovery_graph(nodes, graph, domain, island, free_mask, obstacles,
+                            pixels_per_cm, robot_clearance_cm, world_to_pixel,
+                            segment_is_free, settings):
+    """Filter the shared graph and add obstacle-ring nodes once per planning pass."""
     terrain = np.asarray(free_mask, bool)
-    free = terrain.copy()
+    free = accessible_space(terrain, obstacles, pixels_per_cm, robot_clearance_cm,
+                            world_to_pixel, domain, island)
     rings = []
     for obstacle in obstacles:
         if obstacle['domain'] != domain or (domain == 'land' and obstacle['island'] != island):
             continue
         centre = world_to_pixel(obstacle['centre_cm'])
         radius = (obstacle['radius_cm'] + robot_clearance_cm) * pixels_per_cm
-        blocked = np.zeros(free.shape, np.uint8)
-        cv2.circle(blocked, tuple(np.rint(centre).astype(int)), int(np.ceil(radius)), 255, -1)
-        free[blocked > 0] = False
         angles = np.linspace(0, 2 * np.pi, int(settings['obstacle_nodes']), endpoint=False)
         ring_radius = (radius + settings['obstacle_node_margin_cm'] * pixels_per_cm) / np.cos(np.pi / len(angles))
         rings.extend(centre + ring_radius * np.column_stack([np.cos(angles), np.sin(angles)]))
+
+    def is_free(point):
+        x, y = np.rint(point).astype(int)
+        return 0 <= x < free.shape[1] and 0 <= y < free.shape[0] and free[y, x]
+
+    allowed = [i for i, node in enumerate(nodes) if node['domain'] == domain
+               and (domain != 'land' or node.get('island') == island) and is_free(node['xy_px'])]
+    remap = {old: new for new, old in enumerate(allowed)}
+    route_nodes = [dict(xy_px=np.asarray(nodes[i]['xy_px'], float)) for i in allowed]
+    adjacency = {i: {} for i in range(len(route_nodes))}
+    for a in allowed:
+        for b, cost in graph[a].items():
+            if b in remap and segment_is_free(nodes[a]['xy_px'], nodes[b]['xy_px'], free):
+                adjacency[remap[a]][remap[b]] = cost
+    additions = [np.asarray(point, float) for point in rings if is_free(point)]
+    for point in additions:
+        index = len(route_nodes)
+        route_nodes.append(dict(xy_px=point))
+        adjacency[index] = {}
+        for other in range(index):
+            target = route_nodes[other]['xy_px']
+            if segment_is_free(point, target, free):
+                cost = float(np.linalg.norm(point - target))
+                adjacency[index][other] = adjacency[other][index] = cost
+    return terrain, free, route_nodes, adjacency
+
+
+def recovery_path(nodes, graph, start_px, goal_px, domain, island, free_mask,
+                  obstacles, pixels_per_cm, robot_clearance_cm, world_to_pixel,
+                  astar, segment_is_free, settings, physical_free=None, cache=None):
+    """Add current endpoints to the same terrain/obstacle graph and run A*.
+
+    A cache belongs to one port-comparison pass; never reuse it after obstacles or
+    terrain change. Only endpoint nodes and edges are copied for each search.
+    """
+    key = (domain, island)
+    if cache is None or key not in cache:
+        prepared = _prepare_recovery_graph(
+            nodes, graph, domain, island, free_mask, obstacles, pixels_per_cm,
+            robot_clearance_cm, world_to_pixel, segment_is_free, settings)
+        if cache is not None:
+            cache[key] = prepared
+    else:
+        prepared = cache[key]
+    terrain, free, base_nodes, base_adjacency = prepared
 
     def is_free(point):
         x, y = np.rint(point).astype(int)
@@ -405,18 +460,10 @@ def recovery_path(nodes, graph, start_px, goal_px, domain, island, free_mask,
                 cause = 'inside an estimated temporary obstacle footprint'
             details.append(f'{name} ({x}, {y} px): {cause}')
         raise ValueError('Avoidance recovery pose or goal is blocked. ' + '; '.join(details))
-    allowed = [i for i, node in enumerate(nodes) if node['domain'] == domain
-               and (domain != 'land' or node.get('island') == island) and is_free(node['xy_px'])]
-    remap = {old: new for new, old in enumerate(allowed)}
-    route_nodes = [dict(xy_px=np.asarray(nodes[i]['xy_px'], float)) for i in allowed]
-    adjacency = {i: {} for i in range(len(route_nodes))}
-    for a in allowed:
-        for b, cost in graph[a].items():
-            if b in remap and segment_is_free(nodes[a]['xy_px'], nodes[b]['xy_px'], free):
-                adjacency[remap[a]][remap[b]] = cost
-    additions = [np.asarray(start_px, float), np.asarray(goal_px, float)]
-    additions += [np.asarray(point, float) for point in rings if is_free(point)]
+    route_nodes = list(base_nodes)
+    adjacency = {i: dict(edges) for i, edges in base_adjacency.items()}
     first = len(route_nodes)
+    additions = [np.asarray(start_px, float), np.asarray(goal_px, float)]
     for point in additions:
         index = len(route_nodes)
         route_nodes.append(dict(xy_px=point))
@@ -439,7 +486,7 @@ def recovery_path(nodes, graph, start_px, goal_px, domain, island, free_mask,
 
 
 def replan_path(network, geometry, pose_cm_deg, goal_px, domain='sea', island=None,
-                obstacles=(), settings=None):
+                obstacles=(), settings=None, cache=None):
     settings = settings or {'obstacle_nodes': 16, 'obstacle_node_margin_cm': 1.5}
     free = network.terrain.sea_free
     if domain == 'land':
@@ -452,4 +499,71 @@ def replan_path(network, geometry, pose_cm_deg, goal_px, domain='sea', island=No
         geometry.world_to_pixel(pose_cm_deg[:2]), goal_px, domain, island, free,
         obstacles, geometry.pixels_per_cm, network.terrain.clearance_cm,
         geometry.world_to_pixel, astar, segment_is_free, settings,
-        physical_free=network.terrain.mask == 0 if domain == 'sea' else None)
+        physical_free=network.terrain.mask == 0 if domain == 'sea' else None, cache=cache)
+
+
+def plan_remaining_mission(network, geometry, poses, previous_plan, phase,
+                           obstacles=(), settings=None):
+    """Reconsider ports after avoidance, using current EKF poses and the same graph.
+
+    Before pickup, minimize passenger walk + ferry pickup + crossing + final walk.
+    Once aboard, minimize the remaining crossing + final walk. Virtual boarding
+    links are never used as ordinary movement edges.
+    """
+    if phase not in ('RENDEZVOUS', 'TRANSPORT'):
+        raise ValueError(f'Cannot change mission ports during {phase}.')
+    cache = {}
+    pizza_island = previous_plan['pizza_island']
+    pizza_goal = previous_plan['paths_px']['final_walk'][-1]
+
+    def route(start_cm, goal_px, domain='sea', island=None):
+        try:
+            path = replan_path(network, geometry, np.r_[start_cm[:2], 0.], goal_px,
+                               domain, island, obstacles, settings, cache=cache)
+        except ValueError:
+            return None
+        cost = float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum())
+        return path, cost
+
+    landings = []
+    for port in network.boarding:
+        if port['island'] == pizza_island:
+            walk = route(geometry.pixel_to_world(port['land_xy_px']),
+                         pizza_goal, 'land', pizza_island)
+            if walk is not None:
+                landings.append((port, walk))
+
+    best = None
+    if phase == 'TRANSPORT':
+        for landing, (walk, walk_cost) in landings:
+            crossing = route(poses['ferry'], landing['sea_xy_px'])
+            if crossing is None:
+                continue
+            path, crossing_cost = crossing
+            cost = crossing_cost+walk_cost
+            if best is None or cost < best['cost_px']:
+                paths = dict(previous_plan['paths_px'], transport=path, final_walk=walk)
+                best = dict(previous_plan, landing=dict(landing), paths_px=paths, cost_px=cost)
+    else:
+        for pickup in network.boarding:
+            if pickup['island'] != network.passenger_island:
+                continue
+            walk = route(poses['explorer'], pickup['land_xy_px'], 'land', network.passenger_island)
+            boat = route(poses['ferry'], pickup['sea_xy_px'])
+            if walk is None or boat is None:
+                continue
+            for landing, (final_walk, final_cost) in landings:
+                crossing = route(geometry.pixel_to_world(pickup['sea_xy_px']), landing['sea_xy_px'])
+                if crossing is None:
+                    continue
+                cost = walk[1]+boat[1]+crossing[1]+final_cost
+                if best is None or cost < best['cost_px']:
+                    paths = dict(explorer_pickup=walk[0], ferry_pickup=boat[0],
+                                 transport=crossing[0], final_walk=final_walk)
+                    best = dict(previous_plan, pickup=dict(pickup), landing=dict(landing),
+                                paths_px=paths, cost_px=cost)
+    if best is None:
+        raise ValueError('No remaining mission route through the available boarding ports; '
+                         'waiting for a reachable pickup/drop-off combination.')
+    best['cost_cm'] = best['cost_px']/network.terrain.pixels_per_cm
+    return best

@@ -11,7 +11,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from main import load_config, prepare_scene, Mission
+from main import load_config, prepare_scene, restart_mission, Mission
 from navigation import camera, map as terrain_map, path_planning, ekf, movement
 from navigation.robot_connection import RobotFleet, robot_assignments
 from navigation.thymio_codes import make_robot_program, docking_parameters
@@ -193,6 +193,172 @@ class VisionAndPlanningTests(unittest.TestCase):
         fleet.command({role: (100, 100) for role in nodes})
         self.assertTrue(all(targets==(0, 0) for targets in fleet.targets.values()))
 
+    def test_restart_retains_connection_but_requires_confirmed_stop(self):
+        fleet = RobotFleet(self.config, 'not run')
+        fleet.connected = True
+        fleet.stop()
+        with self.assertRaises(RuntimeError):
+            fleet.reset_for_restart()
+        nodes = {role: MagicMock() for role in self.config['robots']}
+        for status in fleet.telemetry.values():
+            status.update(time=fleet.stop_started+1, stop=3, targets=(0, 0), centre_pressed=0)
+        fleet._send_stops(nodes, fleet.stop_started+2)
+        fleet.dock_token = 7
+        fleet.reset_for_restart()
+        self.assertTrue(fleet.connected)
+        self.assertIsNone(fleet.stop_started)
+        self.assertFalse(fleet.stop_confirmed.is_set())
+        self.assertEqual(fleet.dock_token, 7)  # Never reuse a robot-side docking token.
+        self.assertTrue(all(targets == (0, 0) for targets in fleet.targets.values()))
+        from navigation.robot_connection import StartupHandshake
+        handshake = StartupHandshake(self.config['robots'], self.config['runtime'])
+        self.assertFalse(handshake.poll(fleet, fleet.snapshot(), 10.))
+        self.assertFalse(handshake.poll(fleet, fleet.snapshot(), 11.))
+        for status in fleet.telemetry.values():
+            status.update(time=12., stop=0)
+        self.assertTrue(handshake.poll(fleet, fleet.snapshot(), 12.))
+
+    def test_restart_rebuilds_all_mission_state_without_reconnecting(self):
+        camera_stream, fleet = MagicMock(), MagicMock()
+        camera_stream.read.return_value = (self.image, 10.)
+        models = {role: ekf.WheelModel.simulation() for role in self.config['robots']}
+        with patch('main.prepare_scene', return_value=(self.geometry, self.network, self.plan, self.top)):
+            mission, startup, top = restart_mission(
+                camera_stream, self.calibration, self.config, models, fleet, self.geometry)
+        self.assertEqual(mission.phase, 'CONNECTING')
+        self.assertFalse(mission.localization.poses)
+        self.assertFalse(mission.motion.obstacles)
+        self.assertFalse(startup.acknowledged)
+        self.assertIs(top, self.top)
+        camera_stream.pause_processing.assert_called_once()
+        camera_stream.start.assert_called_once_with(self.geometry)
+        fleet.reset_for_restart.assert_called_once()
+        fleet.connect.assert_not_called()
+        with patch('main.prepare_scene', side_effect=ValueError('Missing marker')):
+            with self.assertRaisesRegex(ValueError, 'Missing marker'):
+                restart_mission(camera_stream, self.calibration, self.config, models, fleet, self.geometry)
+        self.assertEqual(fleet.reset_for_restart.call_count, 1)
+        self.assertEqual(camera_stream.start.call_args.args, (self.geometry,))
+
+    def test_live_view_draws_only_unexpired_obstacle_circles(self):
+        from navigation.visualization import draw_live
+        mission = self.recovery_mission()[0]
+        mission.motion.obstacles = [dict(domain='sea', centre_cm=np.array([30., 30.]), radius_cm=5., expires=11.),
+                                    dict(domain='sea', centre_cm=np.array([60., 60.]), radius_cm=5., expires=9.)]
+        centre = tuple(np.rint(self.geometry.world_to_pixel([30., 30.])).astype(int))
+        with patch('navigation.visualization.time.monotonic', return_value=10.), \
+             patch.object(cv2, 'circle', wraps=cv2.circle) as circle:
+            draw_live(self.top, mission, mission.localization, {})
+        yellow = [call.args for call in circle.call_args_list if call.args[3] == (0, 255, 255)]
+        self.assertEqual(len(yellow), 2)  # Footprint and centre, only for the live obstacle.
+        self.assertEqual(yellow[0][1], centre)
+
+    def test_live_accessible_overlay_matches_recovery_mask_and_obstacle_expiry(self):
+        from navigation.visualization import draw_live
+        mission, _, loc = self.recovery_mission()
+        terrain = mission.network.terrain
+        original = terrain.sea_free.copy()
+        active = dict(domain='sea', centre_cm=loc.poses['ferry'][:2], radius_cm=5., expires=11.)
+        expired = dict(active, expires=9., radius_cm=10000.)
+        mission.motion.obstacles = [active, expired]
+        expected = path_planning._prepare_recovery_graph(
+            [], {}, 'sea', None, terrain.sea_free, [active], self.geometry.pixels_per_cm,
+            terrain.clearance_cm, self.geometry.world_to_pixel, terrain_map.segment_is_free,
+            self.config['avoidance'])[1]
+        self.assertTrue(expected.any())
+        self.assertTrue((original & ~expected).any())
+        image = np.full_like(self.top, 100)
+        circle = cv2.circle
+        def draw_mask_only(target, *args, **kwargs):
+            return circle(target, *args, **kwargs) if target.ndim == 2 else target
+        with patch('navigation.visualization.time.monotonic', return_value=10.), \
+             patch.object(cv2, 'putText'), patch.object(cv2, 'polylines'), \
+             patch.object(cv2, 'circle', side_effect=draw_mask_only), patch.object(cv2, 'arrowedLine'):
+            view = draw_live(image, mission, loc, {})
+        self.assertTrue(np.all(view[expected, 1] > view[expected, 0]))
+        self.assertTrue(np.all(view[~expected] == 100))
+        np.testing.assert_array_equal(terrain.sea_free, original)
+        np.testing.assert_array_equal(image, np.full_like(image, 100))
+
+    def test_window_stop_failed_restart_and_retry_keep_one_robot_connection(self):
+        import main as runner
+        fleet = RobotFleet(self.config, 'never uploaded')
+        fleet.connected = True
+        fleet.connect, fleet.close = MagicMock(), MagicMock(return_value=True)
+        real_stop = fleet.stop
+
+        def confirmed_stop():
+            real_stop()
+            for status in fleet.telemetry.values():
+                status.update(time=fleet.stop_started+1, stop=3, targets=(0, 0), centre_pressed=0)
+            fleet.stop_confirmed.set()
+
+        fleet.stop = MagicMock(side_effect=confirmed_stop)
+        stream = MagicMock()
+        stream.open.return_value = stream.read.return_value = (self.image, 1.)
+        stream.snapshot.return_value = dict(error=None, captured=1., poses={},
+                                           marker_centres={}, image=self.top)
+        scene = (self.geometry, self.network, self.plan, self.top)
+        with patch('main.CameraStream', return_value=stream), \
+             patch('main.RobotFleet', return_value=fleet), \
+             patch('main.VideoRecorder') as recorder, \
+             patch('main.prepare_scene', side_effect=[scene, ValueError('Missing marker'), scene]), \
+             patch('main.draw_live', return_value=self.top), \
+             patch.object(cv2, 'namedWindow'), patch.object(cv2, 'resizeWindow'), \
+             patch.object(cv2, 'imshow'), patch.object(cv2, 'destroyAllWindows'), \
+             patch.object(cv2, 'getWindowProperty', return_value=1), \
+             patch.object(cv2, 'waitKey', side_effect=[ord(' '), ord('r'), ord('r'), ord('q')]):
+            mission = runner.run(deepcopy(self.config))
+        fleet.connect.assert_called_once()
+        fleet.close.assert_called_once()
+        self.assertEqual(mission.phase, 'CONNECTING')
+        self.assertEqual(stream.start.call_count, 3)  # Initial, failed-map rollback, new map.
+        self.assertTrue(all(targets == (0, 0) for targets in fleet.targets.values()))
+        recorder.return_value.write.assert_called()
+        recorder.return_value.close.assert_called_once()
+
+    def test_video_file_preserves_timing_and_handles_map_size_changes(self):
+        import tempfile
+        from navigation.visualization import VideoRecorder
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'mission_video.mp4'
+            recorder = VideoRecorder(path, fps=10.)
+            image = np.full((97, 129, 3), (20, 80, 180), dtype=np.uint8)
+            recorder.write(image, 10.)
+            recorder.write(image, 10.05)  # No duplicate at a faster control rate.
+            recorder.write(image, 10.31)  # Repeat the earlier view during the gap.
+            recorder.write(np.full((160, 80, 3), 200, dtype=np.uint8), 10.51)
+            self.assertEqual(recorder.frames, 6)
+            recorder.close()
+            video = cv2.VideoCapture(str(path))
+            try:
+                self.assertTrue(video.isOpened())
+                frames = []
+                while True:
+                    ok, frame = video.read()
+                    if not ok:
+                        break
+                    frames.append(frame)
+                self.assertEqual(len(frames), 6)
+                self.assertTrue(all(frame.shape == (98, 130, 3) for frame in frames))
+                self.assertLess(frames[-1][:, :20].mean(), 5.)  # Letterbox, no stretching.
+            finally:
+                video.release()
+
+    def test_video_disabled_or_unavailable_does_not_stop_mission(self):
+        from navigation.visualization import VideoRecorder
+        image = np.zeros((96, 128, 3), dtype=np.uint8)
+        with patch.object(cv2, 'VideoWriter') as writer:
+            VideoRecorder(Path('unused.mp4'), enabled=False).write(image, 1.)
+            writer.assert_not_called()
+            writer.return_value.isOpened.return_value = False
+            recorder = VideoRecorder(Path('unused.mp4'))
+            recorder.write(image, 1.)
+            self.assertFalse(recorder.enabled)
+            writer.return_value.release.assert_called_once()
+            recorder.write(image, 2.)
+            writer.assert_called_once()
+
     def test_plot_functions_return_figures_without_show(self):
         import matplotlib.pyplot as plt
         from navigation.visualization import plot_boxes, plot_segmentation, plot_graph, plot_estimates
@@ -204,6 +370,151 @@ class VisionAndPlanningTests(unittest.TestCase):
         self.assertTrue(all(fig.axes for fig in figures))
         for fig in figures:
             plt.close(fig)
+
+    def recovery_mission(self, phase='RENDEZVOUS'):
+        config = deepcopy(self.config)
+        models = {role: ekf.WheelModel.simulation() for role in config['robots']}
+        loc = ekf.Localization(models, config['ekf'], config['kidnapping'])
+        observed = self.geometry.observe(self.image, config['aruco_dictionary'])['poses']
+        for role, pose in observed.items():
+            loc.filters[role].initialize(pose, 1.)
+        fleet = MagicMock()
+        mission = Mission(config, self.geometry, self.network, self.plan, models, fleet, loc)
+        if phase == 'TRANSPORT':
+            loc.filters['ferry'].initialize(
+                np.r_[self.geometry.pixel_to_world(self.plan['paths_px']['transport'][0]), 20.], 1.)
+            mission.carried_offset = np.array([2., .5, 10.])
+        else:
+            loc.filters['explorer'].initialize(
+                np.r_[self.geometry.pixel_to_world(self.plan['pickup']['land_xy_px']), 20.], 1.)
+        mission.enter(phase, 1.)
+        key = 'pickup' if phase == 'RENDEZVOUS' else 'landing'
+        mission.motion.obstacles = [dict(domain='sea', island=None,
+            centre_cm=self.geometry.pixel_to_world(self.plan[key]['sea_xy_px']),
+            radius_cm=.5, expires=100.)]
+        return mission, fleet, loc
+
+    def test_port_reselection_updates_both_paths_and_moves_arrived_passenger(self):
+        mission, fleet, loc = self.recovery_mission()
+        old_graph = deepcopy(self.network.adjacency)
+        old_land = self.plan['pickup']['land_xy_px'].copy()
+        current_passenger = loc.poses['explorer'].copy()
+        old_follower = mission.motion.followers['explorer']
+        old_follower.done = True
+        mission.motion.mission_replan_requested = True
+        mission.replan_remaining(2.)
+        self.assertFalse(mission.motion.mission_replan_requested)
+        self.assertFalse(np.allclose(old_land, mission.plan['pickup']['land_xy_px']))
+        passenger = mission.motion.followers['explorer']
+        self.assertIsNot(passenger, old_follower)
+        self.assertFalse(passenger.done)
+        np.testing.assert_allclose(passenger.points[0], current_passenger[:2])
+        np.testing.assert_allclose(passenger.points[-1],
+            self.geometry.pixel_to_world(mission.plan['pickup']['land_xy_px']))
+        self.assertAlmostEqual(passenger.heading, movement.outward_heading(mission.plan['pickup']))
+        self.assertEqual(mission.motion.replans, dict(explorer=1, ferry=1))
+        self.assertEqual(self.network.adjacency, old_graph)
+        fleet.command.assert_called_with(dict(explorer=(0, 0), ferry=(0, 0)))
+
+    def test_transport_reselects_dropoff_and_final_walk_without_detaching_passenger(self):
+        mission, _, loc = self.recovery_mission('TRANSPORT')
+        offset = mission.carried_offset.copy()
+        mission.motion.mission_replan_requested = True
+        mission.replan_remaining(2.)
+        self.assertFalse(np.allclose(self.plan['landing']['sea_xy_px'], mission.plan['landing']['sea_xy_px']))
+        self.assertEqual(set(mission.motion.followers), {'ferry'})
+        np.testing.assert_array_equal(mission.carried_offset, offset)
+        np.testing.assert_allclose(mission.plan['paths_px']['transport'][0],
+                                   self.geometry.world_to_pixel(loc.poses['ferry'][:2]))
+        np.testing.assert_allclose(mission.plan['paths_px']['final_walk'][0], mission.plan['landing']['land_xy_px'])
+        np.testing.assert_allclose(mission.plan['paths_px']['final_walk'][-1], self.plan['paths_px']['final_walk'][-1])
+        self.assertAlmostEqual(mission.motion.followers['ferry'].heading,
+                               movement.outward_heading(mission.plan['landing']))
+
+    def test_kidnapping_reselects_ports_in_both_phases(self):
+        for phase, key in [('RENDEZVOUS', 'pickup'), ('TRANSPORT', 'landing')]:
+            with self.subTest(phase=phase):
+                mission, fleet, loc = self.recovery_mission(phase)
+                stable = loc.poses
+                if phase == 'TRANSPORT':
+                    stable['explorer'] = ekf.carried_pose(stable['ferry'], mission.carried_offset)
+                old_passenger = mission.motion.followers.get('explorer')
+                if old_passenger is not None:
+                    old_passenger.done = True
+                loc.detector.pending = True
+                telemetry = {role: dict(targets=(0, 0), proximity=[0]*7) for role in loc.models}
+                with patch.object(loc.detector, 'stable_poses', return_value=stable):
+                    self.assertTrue(mission.recover_kidnapping(telemetry, 2.))
+                self.assertEqual(mission.phase, phase)
+                self.assertFalse(loc.detector.pending)
+                self.assertFalse(mission.motion.mission_replan_requested)
+                self.assertFalse(np.allclose(self.plan[key]['sea_xy_px'], mission.plan[key]['sea_xy_px']))
+                self.assertEqual(mission.kidnapping_count, 1)
+                np.testing.assert_allclose(loc.poses['ferry'], stable['ferry'])
+                fleet.command.assert_called_with(dict(explorer=(0, 0), ferry=(0, 0)))
+                if phase == 'RENDEZVOUS':
+                    self.assertEqual(set(mission.motion.followers), {'explorer', 'ferry'})
+                    self.assertIsNot(mission.motion.followers['explorer'], old_passenger)
+                    self.assertFalse(mission.motion.followers['explorer'].done)
+                    np.testing.assert_allclose(mission.motion.followers['explorer'].points[0],
+                                               stable['explorer'][:2])
+                else:
+                    self.assertEqual(set(mission.motion.followers), {'ferry'})
+                    self.assertEqual(mission.motion.replans, dict(ferry=1))
+                    np.testing.assert_allclose(mission.plan['pickup']['sea_xy_px'], self.plan['pickup']['sea_xy_px'])
+                    np.testing.assert_allclose(mission.plan['paths_px']['explorer_pickup'],
+                                               self.plan['paths_px']['explorer_pickup'])
+                    np.testing.assert_allclose(mission.plan['paths_px']['final_walk'][0],
+                                               mission.plan['landing']['land_xy_px'])
+
+    def test_kidnapping_without_route_holds_then_retries_with_new_ports(self):
+        mission, _, loc = self.recovery_mission()
+        mission.motion.obstacles[0]['radius_cm'] = 10000.
+        loc.detector.pending = True
+        old_plan = mission.plan
+        telemetry = {role: dict(targets=(0, 0), proximity=[0]*7) for role in loc.models}
+        with patch.object(loc.detector, 'stable_poses', return_value=loc.poses):
+            mission.recover_kidnapping(telemetry, 2.)
+        self.assertFalse(loc.detector.pending)
+        self.assertTrue(mission.motion.mission_replan_requested)
+        self.assertIs(mission.plan, old_plan)
+        self.assertEqual(mission.step(telemetry, {}, {}, 2.1), dict(explorer=(0, 0), ferry=(0, 0)))
+        mission.motion.obstacles.clear()
+        mission.step(telemetry, {}, {}, 3.1)
+        self.assertFalse(mission.motion.mission_replan_requested)
+        self.assertEqual(mission.kidnapping_count, 1)
+
+    def test_clearance_completion_requests_atomic_mission_replan(self):
+        mission, _, loc = self.recovery_mission()
+        nav = MagicMock(active=True, state='CLEARANCE')
+        def finish(*args, **kwargs):
+            nav.state = 'GLOBAL'
+            return 0., 0., True
+        nav.step.side_effect = finish
+        mission.motion.local_nav['ferry'] = nav
+        telemetry = {role: dict(proximity=[0]*7, targets=(0, 0)) for role in loc.models}
+        old_port = self.plan['pickup']['sea_xy_px'].copy()
+        commands = mission.step(telemetry, {}, dict(explorer=2., ferry=2.), 2.)
+        self.assertEqual(commands, dict(explorer=(0, 0), ferry=(0, 0)))
+        self.assertFalse(np.allclose(mission.plan['pickup']['sea_xy_px'], old_port))
+        self.assertEqual(mission.phase, 'RENDEZVOUS')
+        self.assertFalse(mission.motion.mission_replan_requested)
+
+    def test_failed_port_replan_keeps_old_plan_and_retries_before_any_movement(self):
+        mission, fleet, loc = self.recovery_mission()
+        mission.motion.mission_replan_requested = True
+        mission.motion.obstacles[0]['radius_cm'] = 10000.
+        old_plan, old_followers = mission.plan, mission.motion.followers
+        telemetry = {role: dict(proximity=[0]*7, targets=(0, 0)) for role in loc.models}
+        commands = mission.step(telemetry, {}, dict(explorer=2., ferry=2.), 2.)
+        self.assertTrue(mission.motion.mission_replan_requested)
+        self.assertIs(mission.plan, old_plan)
+        self.assertIs(mission.motion.followers, old_followers)
+        self.assertEqual(commands, dict(explorer=(0, 0), ferry=(0, 0)))
+        fleet.command.assert_called_with(commands)
+        mission.motion.obstacles.clear()
+        mission.step(telemetry, {}, dict(explorer=3., ferry=3.), 3.)
+        self.assertFalse(mission.motion.mission_replan_requested)
 
 class PortabilityTests(unittest.TestCase):
     def test_every_configured_asset_is_inside_this_repository(self):
@@ -313,8 +624,9 @@ class RecoveryAndDockingTests(unittest.TestCase):
         self.assertEqual(self.config['control']['transfer_speed_cm_s'], 3.)
         nav = movement.LocalAvoidance(self.config['avoidance'])
         np.testing.assert_allclose(nav.wheel_speeds([0]*7), [3., 3.])
-        self.assertIsNone(nav.step([0, 0, 1500, 0, 0, 0, 0], np.zeros(3), 0.))
-        self.assertIsNotNone(nav.step([0, 0, 1900, 0, 0, 0, 0], np.zeros(3), .1))
+        trigger = self.config['avoidance']['trigger_raw']
+        self.assertIsNone(nav.step([0, 0, trigger-100, 0, 0, 0, 0], np.zeros(3), 0.))
+        self.assertIsNotNone(nav.step([0, 0, trigger+100, 0, 0, 0, 0], np.zeros(3), .1))
 
 
 if __name__ == '__main__':

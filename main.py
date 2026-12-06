@@ -15,21 +15,21 @@ import numpy as np
 if __package__:
     from .navigation.camera import CameraCalibration, CameraStream, MapGeometry, detect_markers
     from .navigation.map import segment_land, build_terrain, point_is_free
-    from .navigation.path_planning import build_graph, plan_mission
+    from .navigation.path_planning import build_graph, plan_mission, plan_remaining_mission
     from .navigation.ekf import WheelModel, Localization, relative_pose, wrap
     from .navigation.movement import NavigationController, outward_heading
     from .navigation.robot_connection import RobotFleet, robot_assignments, robot_stop_description, StartupHandshake
     from .navigation.thymio_codes import make_robot_program, docking_parameters
-    from .navigation.visualization import choose_cardboard_colour, draw_live, plot_graph
+    from .navigation.visualization import choose_cardboard_colour, draw_live, plot_graph, VideoRecorder
 else:
     from navigation.camera import CameraCalibration, CameraStream, MapGeometry, detect_markers
     from navigation.map import segment_land, build_terrain, point_is_free
-    from navigation.path_planning import build_graph, plan_mission
+    from navigation.path_planning import build_graph, plan_mission, plan_remaining_mission
     from navigation.ekf import WheelModel, Localization, relative_pose, wrap
     from navigation.movement import NavigationController, outward_heading
     from navigation.robot_connection import RobotFleet, robot_assignments, robot_stop_description, StartupHandshake
     from navigation.thymio_codes import make_robot_program, docking_parameters
-    from navigation.visualization import choose_cardboard_colour, draw_live, plot_graph
+    from navigation.visualization import choose_cardboard_colour, draw_live, plot_graph, VideoRecorder
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -101,6 +101,7 @@ class Mission:
         self.board_valid_since = None
         self.marker_centres, self.warning_times = {}, {}
         self.kidnapping_count = 0
+        self.replan_retry_at = -np.inf
 
     def warn(self, message, now):
         if now-self.warning_times.get(message, -np.inf) >= 5.:
@@ -113,6 +114,7 @@ class Mission:
         self.phase, self.entered = phase, now
         self.motion.reset()
         self.board_valid_since = None
+        self.replan_retry_at = -np.inf
         paths, pickup, landing = self.plan['paths_px'], self.plan['pickup'], self.plan['landing']
         poses = self.localization.poses
         if phase == 'RENDEZVOUS':
@@ -144,6 +146,41 @@ class Mission:
             self.motion.followers['explorer'] = self.motion.path(paths['final_walk'])
 
 
+    def replan_remaining(self, now):
+        """Choose ports again and atomically replace the affected robot paths."""
+        self.fleet.command({role: (0, 0) for role in self.models})
+        if now < self.replan_retry_at:
+            return
+        self.replan_retry_at = now+1.
+        self.motion.obstacles[:] = [o for o in self.motion.obstacles if o['expires'] > now]
+        try:
+            updated = plan_remaining_mission(
+                self.network, self.geometry, self.localization.poses, self.plan,
+                self.phase, self.motion.obstacles, self.config['avoidance'])
+        except ValueError as exc:
+            self.warn(str(exc), now)
+            return
+        if self.phase == 'RENDEZVOUS':
+            heading = outward_heading(updated['pickup'])
+            followers = {role: self.motion.path(updated['paths_px'][role+'_pickup'], heading)
+                         for role in ('explorer', 'ferry')}
+            display = {role: updated['paths_px'][role+'_pickup'] for role in followers}
+        else:
+            followers = {'ferry': self.motion.path(updated['paths_px']['transport'],
+                                                   outward_heading(updated['landing']))}
+            display = {'ferry': updated['paths_px']['transport']}
+        self.plan = updated
+        self.motion.reset()
+        self.motion.followers, self.motion.replanned_paths = followers, display
+        self.board_valid_since = None
+        for role in followers:
+            self.motion.replans[role] = self.motion.replans.get(role, 0)+1
+        pickup, landing = updated['pickup'], updated['landing']
+        print('Mission replanned:',
+              'pickup sea XY [cm]=', np.round(self.geometry.pixel_to_world(pickup['sea_xy_px']), 1).tolist(),
+              'drop-off sea XY [cm]=', np.round(self.geometry.pixel_to_world(landing['sea_xy_px']), 1).tolist(),
+              f"remaining cost {updated['cost_cm']:.1f} cm.", flush=True)
+
     def recover_kidnapping(self, telemetry, now):
         detector = self.localization.detector
         if not detector.pending:
@@ -152,23 +189,27 @@ class Mission:
         poses = detector.stable_poses(now)
         if poses is None or any(any(s['targets']) for s in telemetry.values()):
             return True
-        # Build every path before resetting any filter or resuming either robot.
-        replacements = {role: self.motion.replan_follower(role, poses[role], now) for role in self.motion.followers}
+        # Accept the stable relocation, then reselect ports from the new EKF poses.
+        # A failed plan keeps both robots paused and retries without using old paths.
         self.localization.relocalize(poses, now, self.carried_offset)
-        self.motion.followers = {role: result[0] for role, result in replacements.items()}
-        self.motion.replanned_paths = {role: result[1] for role, result in replacements.items()}
-        self.motion.local_nav, self.motion.replan_pending, self.entered = {}, {}, now
-        for role in replacements:
-            self.motion.replans[role] = self.motion.replans.get(role, 0)+1
+        self.motion.mission_replan_requested = True
+        self.replan_retry_at = -np.inf
+        self.entered = now
         self.kidnapping_count += 1
         detector.finish()
-        print(f'KIDNAPPING recovered ({self.kidnapping_count}); resuming {self.phase}.', flush=True)
+        print(f'KIDNAPPING relocalized ({self.kidnapping_count}); '
+              f'reconsidering remaining {self.phase} ports and routes.', flush=True)
+        self.replan_remaining(now)
         return True
 
     def step(self, telemetry, raw_poses, last_seen, now):
         commands = {role: (0, 0) for role in self.models}
         control = self.config['control']
         if self.phase in ('CONNECTING', 'DONE'):
+            return commands
+
+        if self.motion.mission_replan_requested:
+            self.replan_remaining(now)
             return commands
 
         if self.phase in ('DOCK_PICKUP', 'DOCK_DROPOFF'):
@@ -194,6 +235,10 @@ class Mission:
 
         for role in list(self.motion.followers):
             commands[role] = self.motion.follow(self.phase, role, self.localization.poses[role], telemetry[role], now)
+            if self.motion.mission_replan_requested:
+                # Discard commands computed for the old passenger path this cycle.
+                self.replan_remaining(now)
+                return {role: (0, 0) for role in self.models}
 
         if self.phase == 'BOARDING':
             passenger = raw_poses.get('explorer')
@@ -257,10 +302,32 @@ def save_log(rows, path):
         print('Log:', path)
 
 
+def restart_mission(camera, calibration, config, models, fleet, previous_geometry):
+    """Rebuild vision and mission state; retain the camera, TDM and robot programs."""
+    camera.pause_processing()
+    try:
+        # Discard buffered frames after the user has rearranged the scene.
+        for _ in range(3):
+            image, _ = camera.read()
+        geometry, network, plan, top = prepare_scene(image, calibration, config)
+        localization = Localization(models, config['ekf'], config['kidnapping'])
+        mission = Mission(config, geometry, network, plan, models, fleet, localization)
+        startup = StartupHandshake(config['robots'], config['runtime'])
+        camera.start(geometry)
+        fleet.reset_for_restart()
+        return mission, startup, top
+    except Exception:
+        # A missing marker or failed plan leaves robots stopped and R available.
+        camera.pause_processing()
+        camera.start(previous_geometry)
+        raise
+
+
 def run(config, image_path=None, plan_only=False, sample=False, show_window=True):
     profile = config['camera']['profiles'][config['camera']['active']]
     calibration = CameraCalibration(PROJECT_DIR/profile['calibration'])
     camera, fleet, mission = None, None, None
+    recording = None
     rows, began = [], time.monotonic()
     output = PROJECT_DIR/config['runtime']['output_dir']
     try:
@@ -285,6 +352,9 @@ def run(config, image_path=None, plan_only=False, sample=False, show_window=True
             return plan
 
         # 2. Connect the named robots and initialize the two pose estimators.
+        recording = VideoRecorder(output/'mission_video.mp4',
+                                  config['runtime'].get('record_video', True),
+                                  config['runtime'].get('video_fps', 10.))
         assignments = robot_assignments(config)
         models = {role: WheelModel.load(item['calibration']) for role, item in assignments.items()}
         program = make_robot_program(config['docking']['rear_calibration_cm'])
@@ -296,18 +366,70 @@ def run(config, image_path=None, plan_only=False, sample=False, show_window=True
         fleet.connect()
         raw_poses, last_seen = {}, {role: -np.inf for role in models}
         captured, last_print, last_log = -np.inf, -np.inf, -np.inf
-        window = 'Thymio mission - Space/q/Esc: STOP'
+        window = 'Thymio mission - Space/S: stop | R: restart | Q/Esc: quit'
         if show_window:
             cv2.namedWindow(window, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
             cv2.resizeWindow(window, min(geometry.size[0], 1000), min(geometry.size[1], 800))
-        print('Automatic mission. Positions: cm; headings: deg. Centre/Space/q/interrupt: STOP.')
+        print('Automatic mission. Positions: cm; headings: deg. '
+              'Centre/Space/S: stop; R: rebuild map and restart; Q/Esc/interrupt: quit.')
+        restart_pending = False
 
-        while mission.phase != 'DONE':
+        while True:
             now, snapshot, telemetry = time.monotonic(), camera.snapshot(), fleet.snapshot()
             if snapshot['error']:
                 raise RuntimeError(snapshot['error'])
             if fleet.message.startswith('Robot connection failed'):
                 raise RuntimeError(fleet.message)
+
+            # Keep the interface and TDM alive after STOP or completion.
+            if mission.phase == 'DONE':
+                fleet.stop()
+                if not show_window:
+                    break
+            elif mission.phase != 'PAUSED' and any(
+                    s.get('centre_pressed') == 1 or
+                    (mission.phase != 'CONNECTING' and s['stop'] in (1, 3))
+                    for s in telemetry.values()):
+                fleet.stop()
+                mission.phase = 'PAUSED'
+                print('STOP: robot centre/local stop. Rearrange the scene, then press R.', flush=True)
+            if show_window or recording.enabled:
+                display = snapshot['image'] if snapshot['image'] is not None else top_image
+                view = draw_live(display, mission, localization, raw_poses)
+                cv2.putText(view, f'Log time: {now-began:.1f} s', (10, view.shape[0]-12),
+                            cv2.FONT_HERSHEY_SIMPLEX, .5, (255, 255, 255), 1)
+                recording.write(view, now)
+                if show_window:
+                    cv2.imshow(window, view)
+            if show_window:
+                key = cv2.waitKey(1)&255
+                if key in (ord('q'), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE)<1:
+                    break
+                if key in (ord(' '), ord('s'), ord('S'), ord('r'), ord('R')):
+                    fleet.stop()
+                    mission.phase = 'PAUSED'
+                    restart_pending = key in (ord('r'), ord('R'))
+                    print('Restart requested; waiting for STOP confirmation.' if restart_pending else
+                          'STOP: rearrange robots/map, then press R to rebuild and restart.', flush=True)
+
+            if restart_pending and fleet.stop_confirmed.is_set():
+                restart_pending = False
+                try:
+                    mission, startup, top_image = restart_mission(
+                        camera, calibration, config, models, fleet, geometry)
+                    geometry, network, plan = mission.geometry, mission.network, mission.plan
+                    localization = mission.localization
+                    raw_poses, last_seen = {}, {role: -np.inf for role in models}
+                    captured = -np.inf
+                    print('Map rebuilt. Starting a new mission without uploading robot programs.', flush=True)
+                except Exception as exc:
+                    print(f'Restart failed: {exc}. Robots remain stopped; press R to retry.', flush=True)
+                continue
+            if mission.phase in ('PAUSED', 'DONE'):
+                if not show_window:
+                    break
+                time.sleep(config['runtime']['control_period_s'])
+                continue
             observations = {}
             if snapshot['captured'] > captured:
                 captured, observations = snapshot['captured'], snapshot['poses']
@@ -337,15 +459,6 @@ def run(config, image_path=None, plan_only=False, sample=False, show_window=True
                 if now-captured > 2:
                     mission.warn('Camera stream stale; continuing with odometry.', now)
 
-            # 4. Manual STOP is checked before new movement commands.
-            if show_window:
-                display = snapshot['image'] if snapshot['image'] is not None else top_image
-                cv2.imshow(window, draw_live(display, mission, localization, raw_poses))
-                key = cv2.waitKey(1)&255
-                if key in (ord(' '), ord('q'), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE)<1:
-                    mission.phase = 'STOPPED'
-                    break
-
             # 5. Recover relocation, or execute the current mission phase above.
             recovering = mission.recover_kidnapping(telemetry, now)
             commands = ({role: (0, 0) for role in models} if recovering
@@ -366,7 +479,8 @@ def run(config, image_path=None, plan_only=False, sample=False, show_window=True
                         robot_stop_code=telemetry[role]['stop'], command_age_s=telemetry[role].get('command_age_s'),
                         telemetry_age_s=now-telemetry[role]['time'], camera_age_s=now-last_seen[role],
                         ferry_camera_source=localization.source,
-                        local_state='REPLAN_WAIT' if role in mission.motion.replan_pending else
+                        local_state='MISSION_REPLAN' if mission.motion.mission_replan_requested else
+                            'REPLAN_WAIT' if role in mission.motion.replan_pending else
                             mission.motion.local_nav[role].state if role in mission.motion.local_nav else 'GLOBAL',
                         replans=mission.motion.replans.get(role, 0), kidnapping_recoveries=mission.kidnapping_count))
                 last_log = now
@@ -387,6 +501,8 @@ def run(config, image_path=None, plan_only=False, sample=False, show_window=True
         print('STOP:', exc, flush=True)
         raise
     finally:
+        if recording is not None:
+            recording.close()
         # 6. Do not close TDM until fresh telemetry confirms the final zero targets.
         if fleet is not None:
             stopped = fleet.close()

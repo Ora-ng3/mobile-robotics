@@ -61,9 +61,20 @@ python main.py --camera amaury --image navigation/data/webcam_amaury.png --no-wi
 
 This saves `navigation/outputs/planned_route.png`. `--image` always disables
 robot execution. Without `--image` or `--plan-only`, the mission starts automatically
-once both robots and their camera poses are ready. Space, q, Esc, a closed live
-window, a centre button or Ctrl+C stops the mission. `--no-window` leaves Ctrl+C
-and the robot buttons available.
+once both robots and their camera poses are ready. With the live window focused:
+
+- **Space or S** stops both robots and keeps the interface open. A robot's centre
+  button does the same.
+- **R** stops both robots, waits for STOP confirmation, then detects the map again
+  and starts a new mission. First stop, rearrange the robots/boxes, then press R.
+  Camera geometry, segmentation, routes, EKFs and remembered obstacles are reset.
+  The camera and robot connections stay open; robot programs are not uploaded again.
+  If detection/planning fails, robots remain stopped; fix the scene and press R again.
+- **Q, Esc**, closing the live window or **Ctrl+C** stops and exits.
+
+The interface also remains open after a completed mission, so R can start another.
+`--no-window` leaves Ctrl+C and the robot buttons available and exits on completion
+or a robot stop.
 
 Install the dependencies with:
 
@@ -135,10 +146,22 @@ Boarding, transport and unboarding start automatically. During transport the
 passenger marker estimates the ferry through the measured rigid offset. Kidnapping
 recovery is enabled only during rendezvous and transport. During transport both
 robots must be relocated together; during rendezvous the passenger must remain on
-its pickup island. A* preserves the current pickup/drop-off goal after relocation.
+its pickup island. After stable relocalization, recovery reconsiders boarding ports
+and routes in the same way as after obstacle avoidance.
 
 Avoidance uses proximity sensors only while manoeuvring. A* runs again after the
 body-clearance movement, using the current EKF estimate even when markers are hidden.
+At that point, boarding ports are reconsidered as well. During rendezvous, the
+planner compares pickup/drop-off pairs and minimizes the remaining passenger walk,
+ferry approach, crossing and final walk. Both robots receive updated paths and
+final headings together; a passenger already waiting at the old port moves again
+if another pickup port is selected. During transport, only the drop-off port,
+crossing and final walk are reconsidered, keeping the passenger aboard.
+The planner reuses the same sea graph, adjusted for remembered obstacles once per
+comparison. Both robots pause during planning; if no complete route is available,
+they hold position and retry. The selected port can remain unchanged if it is still
+the best option. Costs measure distance, without a turn or travel-time penalty.
+
 If camera-based kidnapping stabilization is pending when markers disappear, it is
 released after the configured camera frame gap and odometry continues.
 If the recovery start is inside the clearance margin, a short escape connector
@@ -150,12 +173,30 @@ Command gaps, stale telemetry and uncertain localization print warnings without
 stopping. There is no robot-side command watchdog. During a delivery interruption,
 the robot retains its last command. Explicit STOP remains latched. Shutdown retries
 STOP while keeping TDM connected and reports success only after fresh zero-target
-telemetry from both robots. Invalid geometry, unavailable routes during kidnapping,
-cancelled docking and execution errors can still interrupt the mission. A docking
+telemetry from both robots. If no route is available after relocalization, both
+robots hold while port selection is retried. Invalid geometry, cancelled docking
+and execution errors can still interrupt the mission. A docking
 approach that reaches its 10-second limit counts as successful, rather than an error.
 
 The live CSV is `navigation/outputs/mission_log.csv`, with raw/filtered poses,
 uncertainty, applied targets, communication diagnostics and replan counts.
+By default, `navigation/outputs/mission_video.mp4` records the same overlaid view
+at 10 FPS (MPEG-4), including pauses and R restarts. The displayed `Log time`
+corresponds to `time_s` in the CSV. Processing gaps hold the previous view to keep
+playback aligned with elapsed time. Map size changes are letterboxed without
+stretching. Recording also works with `--no-window`; plan-only runs do not record.
+Set `runtime.record_video` to `false` to disable recording, or change
+`runtime.video_fps` to adjust the rate. These settings load when Python starts.
+The video is finalized when the program exits; like the CSV, its fixed filename
+is overwritten by the next process run. A recording failure prints a warning and
+disables recording while the mission continues.
+The live view shades accessible sea in transparent green, using the same mask
+calculation as recovery A*. Obstacle footprints include robot radius and margin;
+their excluded areas lose the green tint until obstacle memory expires. Paths,
+markers and uncertainty remain drawn above the tint, also in the recording.
+Remembered proximity obstacles appear as yellow circles in the live view until
+their configured lifetime expires. These are approximate footprints used for A*,
+not camera-detected object outlines.
 
 ## Notebook examples
 
@@ -235,6 +276,7 @@ python -m unittest discover -s navigation/tests
 ```
 
 Checks exercise the included recorded image, configured asset paths, cm/degree
-prediction, independent plotting, all mission transitions, kidnapping recovery and
+prediction, independent plotting, all mission transitions, obstacle-driven port
+reselection for both mission phases, kidnapping recovery and
 confirmed shutdown with fake telemetry. They do not connect to hardware or depend
 on the old project tests.
